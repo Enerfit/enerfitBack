@@ -40,6 +40,7 @@ const getMembers = async (req, res) => {
   try {
     const {
       page = 1,
+      limit = 10,
       searchTerm = "",
       serviceFilter = "all",
       statusFilter = "all",
@@ -47,7 +48,8 @@ const getMembers = async (req, res) => {
     } = req.query;
 
     const pageNum = parseInt(page) || 1;
-    const limitNum = 10;
+    // Páginas más grandes solo para admin (exportación a Excel)
+    const limitNum = req.user?.rol === "admin" ? parseInt(limit) || 10 : 10;
     const search = searchTerm || "";
     const service = serviceFilter || "all";
     const status = statusFilter || "all";

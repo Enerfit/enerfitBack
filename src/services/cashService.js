@@ -155,7 +155,7 @@ exports.getTransactionsByCashBox = async (
       JOIN empleados e ON u.empleado_id = e.id
       JOIN personas p ON e.persona_id = p.id
       ${whereClause}
-      ORDER BY mc.fecha ${sortOrder}
+      ORDER BY mc.fecha ${sortOrder}, mc.id ${sortOrder}
       LIMIT $${paramCount} OFFSET $${paramCount + 1}
     `;
 

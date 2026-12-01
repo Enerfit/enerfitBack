@@ -371,7 +371,7 @@ const getSales = async (
         GROUP BY vp.id, vp.fecha, p_emp.nombres, p_emp.apellidos, s.nombre,
                  vp.forma_pago, vp.detalle_pago, vp.descripcion_descuento,
                  vp.subtotal, vp.descuento, vp.total
-        ORDER BY vp.fecha DESC
+        ORDER BY vp.fecha DESC, vp.id DESC
         LIMIT $${limitIdx}::int OFFSET $${offsetIdx}::int
       `;
     } else {
@@ -453,7 +453,7 @@ const getSales = async (
         INNER JOIN personas p_emp ON e.persona_id = p_emp.id
         INNER JOIN sucursales s ON vs.sucursal_id = s.id
         WHERE vs.subtotal > 0 ${wc}
-        ORDER BY vs.fecha DESC
+        ORDER BY vs.fecha DESC, vs.id DESC
         LIMIT $${limitIdx}::int OFFSET $${offsetIdx}::int
       `;
     }

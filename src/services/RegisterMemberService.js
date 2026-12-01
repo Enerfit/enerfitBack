@@ -115,6 +115,34 @@ exports.getCoachesBySucursal = async (sucursalId) => {
 };
 
 // ============================================
+// ÚLTIMO COACH ASIGNADO A UNA PERSONA
+// Se ignoran los detalles sin coach: los pagos de deuda crean un detalle nuevo
+// sin coach para la misma inscripción.
+// "disponible" usa las mismas condiciones que getCoachesBySucursal.
+// ============================================
+exports.getLastCoachByPersona = async (personaId, sucursalId) => {
+  const result = await query(
+    `
+    SELECT e.id,
+           (p.nombres || ' ' || p.apellidos) AS nombre_completo,
+           (e.rol = 'couch' AND e.estado = 1 AND e.sucursal_id = $2) IS TRUE
+             AS disponible
+    FROM detalle_venta_servicios dvs
+    INNER JOIN inscripciones i ON i.id = dvs.inscripcion_id
+    INNER JOIN ventas_servicios vs ON vs.id = dvs.venta_servicio_id
+    INNER JOIN empleados e ON e.id = dvs.coach_id
+    INNER JOIN personas p ON p.id = e.persona_id
+    WHERE i.persona_id = $1
+    ORDER BY vs.fecha DESC, dvs.id DESC
+    LIMIT 1
+    `,
+    [personaId, sucursalId]
+  );
+
+  return result.rows[0] || null;
+};
+
+// ============================================
 // BUSCAR PERSONAS
 // ============================================
 exports.searchPeople = async (searchTerm) => {

@@ -23,6 +23,9 @@ router.get("/coupons/available/:sucursalId", RegisterMemberController.getAvailab
 // Listar coaches disponibles para una sucursal (para el switch "Couch")
 router.get("/coaches/sucursal/:sucursalId", RegisterMemberController.getCoachesBySucursal);
 
+// Último coach asignado a una persona (para preseleccionarlo al reinscribir)
+router.get("/coaches/last/:personaId", RegisterMemberController.getLastCoachByPersona);
+
 // Registrar nueva inscripción
 router.post("/subscriptions/register", RegisterMemberController.registerMember);
 

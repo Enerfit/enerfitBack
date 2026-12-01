@@ -130,6 +130,31 @@ exports.getCoachesBySucursal = async (req, res) => {
 };
 
 // ============================================
+// ÚLTIMO COACH DE UNA PERSONA
+// ============================================
+exports.getLastCoachByPersona = async (req, res) => {
+  try {
+    const personaId = Number(req.params.personaId);
+    const sucursalId = Number(req.query.sucursalId);
+
+    if (!Number.isInteger(personaId) || !Number.isInteger(sucursalId) || sucursalId <= 0) {
+      return res
+        .status(400)
+        .json({ message: "personaId y sucursalId son requeridos" });
+    }
+
+    const coach = await RegisterMemberService.getLastCoachByPersona(
+      personaId,
+      sucursalId
+    );
+    res.json({ coach });
+  } catch (error) {
+    console.error("Error in getLastCoachByPersona:", error);
+    res.status(500).json({ message: error.message });
+  }
+};
+
+// ============================================
 // REGISTRAR MIEMBRO
 // ============================================
 exports.registerMember = async (req, res) => {

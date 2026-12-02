@@ -1,6 +1,36 @@
 const { query } = require("../../db");
 
 // ============================================
+// MIGRACIÓN: columnas de auditoría de edición en movimientos_caja
+// (idempotente, se ejecuta al iniciar el servidor)
+// ============================================
+exports.ensureEditColumns = async () => {
+  await query(`
+    ALTER TABLE movimientos_caja
+      ADD COLUMN IF NOT EXISTS editado_por INTEGER REFERENCES usuarios(id),
+      ADD COLUMN IF NOT EXISTS editado_en TIMESTAMP WITH TIME ZONE,
+      ADD COLUMN IF NOT EXISTS monto_original NUMERIC,
+      ADD COLUMN IF NOT EXISTS descripcion_original TEXT
+  `);
+};
+
+// SQL reutilizable: datos de la última edición de un movimiento (alias mc)
+// Requiere: LEFT JOIN ${EDITOR_JOIN}
+exports.EDITOR_JOIN = `
+  usuarios ued ON mc.editado_por = ued.id
+  LEFT JOIN empleados eed ON ued.empleado_id = eed.id
+  LEFT JOIN personas ped ON eed.persona_id = ped.id`;
+
+exports.EDITOR_FIELDS = `
+  mc.editado_por,
+  CASE WHEN mc.editado_por IS NOT NULL
+       THEN COALESCE(NULLIF(TRIM(CONCAT(ped.nombres, ' ', ped.apellidos)), ''), ued.username)
+  END AS editado_por_nombre,
+  TO_CHAR(mc.editado_en AT TIME ZONE 'America/La_Paz', 'DD/MM/YYYY, HH24:MI') AS editado_en,
+  mc.monto_original,
+  mc.descripcion_original`;
+
+// ============================================
 // SUCURSALES
 // ============================================
 exports.getBranches = async () => {
@@ -149,11 +179,13 @@ exports.getTransactionsByCashBox = async (
         mc.monto_actual,
         mc.venta_servicio_id,
         mc.venta_producto_id,
-        CONCAT(p.nombres, ' ', p.apellidos) as empleado_nombre
+        CONCAT(p.nombres, ' ', p.apellidos) as empleado_nombre,
+        ${exports.EDITOR_FIELDS}
       FROM movimientos_caja mc
       JOIN usuarios u ON mc.usuario_id = u.id
       JOIN empleados e ON u.empleado_id = e.id
       JOIN personas p ON e.persona_id = p.id
+      LEFT JOIN ${exports.EDITOR_JOIN}
       ${whereClause}
       ORDER BY mc.fecha ${sortOrder}, mc.id ${sortOrder}
       LIMIT $${paramCount} OFFSET $${paramCount + 1}
@@ -414,6 +446,207 @@ exports.cerrarCaja = async ({ cajaId, usuarioId, montoFinal }) => {
     await client.query("COMMIT");
 
     return { success: true, montoFinal };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+};
+
+// ============================================
+// EDITAR MOVIMIENTO DEL DÍA (solo admin)
+// - Solo ingresos/egresos registrados HOY (America/La_Paz)
+// - Si cambia el monto, recalcula monto_anterior/monto_actual de los
+//   movimientos posteriores y el total de la caja
+// ============================================
+exports.updateTransaction = async (transactionId, { monto, descripcion }, actor = {}) => {
+  const idNum = parseInt(transactionId, 10);
+  if (!Number.isInteger(idNum) || idNum <= 0) {
+    const err = new Error("ID de movimiento inválido");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const hasMonto = monto !== undefined && monto !== null && monto !== "";
+  const hasDescripcion = descripcion !== undefined && descripcion !== null;
+
+  if (!hasMonto && !hasDescripcion) {
+    const err = new Error("No hay cambios para guardar");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  let nuevoMonto = null;
+  if (hasMonto) {
+    nuevoMonto = Math.round(parseFloat(monto) * 100) / 100;
+    if (!Number.isFinite(nuevoMonto) || nuevoMonto <= 0) {
+      const err = new Error("El monto debe ser un número mayor a 0");
+      err.statusCode = 400;
+      throw err;
+    }
+  }
+
+  let nuevaDescripcion = null;
+  if (hasDescripcion) {
+    nuevaDescripcion = String(descripcion).trim();
+    if (!nuevaDescripcion) {
+      const err = new Error("La descripción no puede estar vacía");
+      err.statusCode = 400;
+      throw err;
+    }
+  }
+
+  const client = await require("../../db").pool.connect();
+
+  try {
+    await client.query("BEGIN");
+
+    const movResult = await client.query(
+      `SELECT mc.id, mc.caja_id, mc.tipo, mc.monto, mc.descripcion, mc.fecha,
+              mc.venta_servicio_id, mc.venta_producto_id,
+              DATE(mc.fecha AT TIME ZONE 'America/La_Paz') =
+                DATE(NOW() AT TIME ZONE 'America/La_Paz') AS es_hoy
+       FROM movimientos_caja mc
+       WHERE mc.id = $1
+       FOR UPDATE`,
+      [idNum]
+    );
+
+    if (movResult.rows.length === 0) {
+      const err = new Error("Movimiento no encontrado");
+      err.statusCode = 404;
+      throw err;
+    }
+
+    const mov = movResult.rows[0];
+
+    if (!mov.es_hoy) {
+      const err = new Error("Solo se pueden editar movimientos del día");
+      err.statusCode = 400;
+      throw err;
+    }
+
+    if (mov.tipo !== "ingreso" && mov.tipo !== "egreso") {
+      const err = new Error(
+        "Solo se pueden editar ingresos y egresos (no aperturas ni cierres)"
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const montoAnteriorMov = parseFloat(mov.monto) || 0;
+    const cambiaMonto =
+      nuevoMonto !== null && Math.abs(nuevoMonto - montoAnteriorMov) >= 0.005;
+
+    if (cambiaMonto && (mov.venta_servicio_id || mov.venta_producto_id)) {
+      const err = new Error(
+        "Este movimiento pertenece a una venta; su monto debe corregirse desde Control de Ventas. Solo se puede editar la descripción."
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+
+    // Bloquear la caja para recalcular de forma consistente
+    const cajaResult = await client.query(
+      `SELECT COALESCE(total, 0) AS total_actual FROM cajas WHERE id = $1 FOR UPDATE`,
+      [mov.caja_id]
+    );
+    if (cajaResult.rows.length === 0) {
+      throw new Error("Caja no encontrada");
+    }
+
+    if (cambiaMonto) {
+      // Efecto del cambio sobre el saldo: +delta en ingreso, -delta en egreso
+      const delta = nuevoMonto - montoAnteriorMov;
+      const efecto = mov.tipo === "ingreso" ? delta : -delta;
+
+      await client.query(
+        `UPDATE movimientos_caja
+         SET monto = $1, monto_actual = COALESCE(monto_actual, 0) + $2
+         WHERE id = $3`,
+        [nuevoMonto, efecto, idNum]
+      );
+
+      // Propagar a los movimientos posteriores hasta la siguiente apertura/cierre
+      const posteriores = await client.query(
+        // La fecha de referencia se toma en SQL para no perder los
+        // microsegundos al pasar por un Date de JS
+        `SELECT m.id, m.tipo
+         FROM movimientos_caja m,
+              (SELECT fecha FROM movimientos_caja WHERE id = $2) ref
+         WHERE m.caja_id = $1 AND m.id <> $2
+           AND (m.fecha > ref.fecha OR (m.fecha = ref.fecha AND m.id > $2))
+         ORDER BY m.fecha ASC, m.id ASC`,
+        [mov.caja_id, idNum]
+      );
+
+      let afectaTotalCaja = true;
+      for (const p of posteriores.rows) {
+        if (p.tipo === "cierre" || p.tipo === "apertura") {
+          // El saldo se reinicia aquí: solo cambia lo que "había antes"
+          await client.query(
+            `UPDATE movimientos_caja
+             SET monto_anterior = COALESCE(monto_anterior, 0) + $1
+             WHERE id = $2`,
+            [efecto, p.id]
+          );
+          afectaTotalCaja = false;
+          break;
+        }
+        await client.query(
+          `UPDATE movimientos_caja
+           SET monto_anterior = COALESCE(monto_anterior, 0) + $1,
+               monto_actual = COALESCE(monto_actual, 0) + $1
+           WHERE id = $2`,
+          [efecto, p.id]
+        );
+      }
+
+      if (afectaTotalCaja) {
+        await client.query(
+          `UPDATE cajas SET total = COALESCE(total, 0) + $1 WHERE id = $2`,
+          [efecto, mov.caja_id]
+        );
+      }
+    }
+
+    const cambiaDescripcion =
+      nuevaDescripcion !== null && nuevaDescripcion !== mov.descripcion;
+
+    if (cambiaDescripcion) {
+      await client.query(
+        `UPDATE movimientos_caja SET descripcion = $1 WHERE id = $2`,
+        [nuevaDescripcion, idNum]
+      );
+    }
+
+    if (cambiaMonto || cambiaDescripcion) {
+      // Auditoría: quién/cuándo editó y los valores originales (solo la 1ª vez)
+      await client.query(
+        `UPDATE movimientos_caja
+         SET editado_por = $1,
+             editado_en = NOW(),
+             monto_original = COALESCE(monto_original, $2),
+             descripcion_original = COALESCE(descripcion_original, $3)
+         WHERE id = $4`,
+        [actor.usuarioId || null, montoAnteriorMov, mov.descripcion, idNum]
+      );
+    }
+
+    await client.query("COMMIT");
+
+    console.log(
+      `✏️ Movimiento #${idNum} editado por usuario ${actor.usuarioId} (${actor.username}):`,
+      {
+        montoAntes: montoAnteriorMov,
+        montoDespues: cambiaMonto ? nuevoMonto : montoAnteriorMov,
+        descripcionAntes: mov.descripcion,
+        descripcionDespues: nuevaDescripcion ?? mov.descripcion,
+      }
+    );
+
+    return { success: true, id: idNum };
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;

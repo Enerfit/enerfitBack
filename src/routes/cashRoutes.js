@@ -1,6 +1,7 @@
 const express = require("express");
 const router = express.Router();
 const cashController = require("../controllers/cashController");
+const { authenticate, authorize } = require("../middleware/loginmiddleware");
 
 // Rutas para sucursales
 router.get("/branches", cashController.getBranches);
@@ -13,6 +14,14 @@ router.get("/cashboxes/:cashBoxId/status", cashController.getCashBoxStatus);
 
 // Rutas para movimientos (transacciones)
 router.get("/cashboxes/:cashBoxId/transactions", cashController.getTransactionsByCashBox);
+
+// Editar monto/descripción de un movimiento del día (solo admin)
+router.put(
+  "/transactions/:transactionId",
+  authenticate,
+  authorize(["admin"]),
+  cashController.updateTransaction
+);
 
 // Ruta para totales de movimientos (sin paginación)
 router.get("/totals", cashController.getTransactionTotals);

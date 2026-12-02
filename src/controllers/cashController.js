@@ -170,3 +170,22 @@ exports.getLactobarTransactions = async (req, res) => {
     res.status(500).json({ error: error.message });
   }
 };
+
+// ============================================
+// EDITAR MOVIMIENTO DEL DÍA (solo admin)
+// ============================================
+exports.updateTransaction = async (req, res) => {
+  try {
+    const { transactionId } = req.params;
+    const { monto, descripcion } = req.body || {};
+    const result = await cashService.updateTransaction(
+      transactionId,
+      { monto, descripcion },
+      { usuarioId: req.user?.idusuario, username: req.user?.username }
+    );
+    res.json(result);
+  } catch (error) {
+    console.error("Error in updateTransaction:", error);
+    res.status(error.statusCode || 500).json({ error: error.message });
+  }
+};

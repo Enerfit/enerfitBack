@@ -1,4 +1,5 @@
 const { query, pool } = require("../../db");
+const { EDITOR_FIELDS, EDITOR_JOIN } = require("./cashService");
 
 // ============================================
 // HELPER: Formatea fecha tal cual está en BD
@@ -21,12 +22,14 @@ exports.getTransactions = async () => {
       mc.monto_anterior,
       mc.monto_actual,
       c.nombre as nombre_caja,
-      CONCAT(p.nombres, ' ', p.apellidos) as nombre_usuario
+      CONCAT(p.nombres, ' ', p.apellidos) as nombre_usuario,
+      ${EDITOR_FIELDS}
     FROM movimientos_caja mc
     INNER JOIN cajas c ON mc.caja_id = c.id
     INNER JOIN usuarios u ON mc.usuario_id = u.id
     INNER JOIN empleados e ON u.empleado_id = e.id
     INNER JOIN personas p ON e.persona_id = p.id
+    LEFT JOIN ${EDITOR_JOIN}
     ORDER BY mc.fecha DESC
   `);
   return result.rows;
@@ -49,12 +52,14 @@ exports.getTransactionsByCashRegisterAndUser = async (idCaja, idUsuario) => {
       mc.monto_anterior,
       mc.monto_actual,
       c.nombre as nombre_caja,
-      CONCAT(p.nombres, ' ', p.apellidos) as nombre_usuario
+      CONCAT(p.nombres, ' ', p.apellidos) as nombre_usuario,
+      ${EDITOR_FIELDS}
     FROM movimientos_caja mc
     INNER JOIN cajas c ON mc.caja_id = c.id
     INNER JOIN usuarios u ON mc.usuario_id = u.id
     INNER JOIN empleados e ON u.empleado_id = e.id
     INNER JOIN personas p ON e.persona_id = p.id
+    LEFT JOIN ${EDITOR_JOIN}
     WHERE mc.caja_id = $1 
       AND mc.usuario_id = $2
       AND mc.fecha::date = (NOW() AT TIME ZONE 'America/La_Paz')::date
@@ -147,12 +152,14 @@ exports.createTransaction = async ({
         mc.monto_anterior,
         mc.monto_actual,
         c.nombre as nombre_caja,
-        CONCAT(p.nombres, ' ', p.apellidos) as nombre_usuario
+        CONCAT(p.nombres, ' ', p.apellidos) as nombre_usuario,
+        ${EDITOR_FIELDS}
       FROM movimientos_caja mc
       INNER JOIN cajas c ON mc.caja_id = c.id
       INNER JOIN usuarios u ON mc.usuario_id = u.id
       INNER JOIN empleados e ON u.empleado_id = e.id
       INNER JOIN personas p ON e.persona_id = p.id
+      LEFT JOIN ${EDITOR_JOIN}
       WHERE mc.id = $1
       `,
       [result.rows[0].id]

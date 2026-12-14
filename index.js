@@ -1,7 +1,11 @@
 const express = require("express");
 const cors = require("cors");
 const { connectDB } = require("./db");
-const { startInscripcionesCron } = require("./src/jobs/updateInscripcionesEstados");
+const {
+  startInscripcionesCron,
+  asegurarEstadosAlDia,
+  estadosAlDiaMiddleware,
+} = require("./src/jobs/updateInscripcionesEstados");
 
 const app = express();
 
@@ -28,6 +32,9 @@ app.options(/.*/, cors(corsOptions));
 
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ limit: "10mb", extended: true }));
+
+// Antes de cualquier ruta: asegura que los estados de inscripción estén al día
+app.use("/api", estadosAlDiaMiddleware);
 
 // Rutas
 const loginRoutes = require("./src/routes/loginroutes");
@@ -99,6 +106,9 @@ const startServer = async () => {
       console.log(`Servidor corriendo en el puerto ${PORT}`);
     });
     startInscripcionesCron();
+    asegurarEstadosAlDia().catch((e) =>
+      console.error("⚠️ Error actualizando estados al iniciar:", e.message)
+    );
   } catch (error) {
     console.error("Error al iniciar el servidor:", error);
     process.exit(1);

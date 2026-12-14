@@ -47,6 +47,22 @@ async function actualizarEstadosInscripciones() {
         AND fecha_inicio <= TIMEZONE($2, NOW())::date
         AND fecha_vencimiento >= TIMEZONE($2, NOW())::date
         AND (ingresos_disponibles IS NULL OR ingresos_disponibles > 0)
+        -- No reactivar inscripciones que fueron reemplazadas por otra más nueva
+        -- del mismo tipo de servicio (las copias multisucursal comparten fecha_inicio)
+        AND NOT EXISTS (
+          SELECT 1
+          FROM inscripciones i2
+          INNER JOIN servicios s2 ON s2.id = i2.servicio_id
+          INNER JOIN servicios s1 ON s1.id = inscripciones.servicio_id
+          WHERE i2.persona_id = inscripciones.persona_id
+            AND i2.estado = $1
+            AND i2.id > inscripciones.id
+            AND s2.tipo_servicio_id IS NOT DISTINCT FROM s1.tipo_servicio_id
+            AND (
+              i2.fecha_inicio > inscripciones.fecha_inicio
+              OR i2.sucursal_id = inscripciones.sucursal_id
+            )
+        )
       RETURNING id, persona_id, servicio_id, fecha_inicio, fecha_vencimiento
     `,
       [ESTADO_INSCRIPCION_FILA, TIMEZONE]
@@ -160,6 +176,46 @@ function startInscripcionesCron() {
 }
 
 // ============================================
+// ASEGURAR ESTADOS AL DÍA
+// ============================================
+// El cron de la 01:00 AM no corre si el servidor está dormido/apagado a
+// esa hora (ej. Render). Por eso, la primera petición de cada día (hora
+// La Paz) ejecuta la actualización antes de responder.
+// ============================================
+let ultimoDiaActualizado = null;
+let actualizacionEnCurso = null;
+
+function hoyLaPaz() {
+  return new Date().toLocaleDateString("en-CA", { timeZone: TIMEZONE });
+}
+
+async function asegurarEstadosAlDia() {
+  const hoy = hoyLaPaz();
+  if (ultimoDiaActualizado === hoy) return;
+
+  if (!actualizacionEnCurso) {
+    actualizacionEnCurso = actualizarEstadosInscripciones()
+      .then(() => {
+        ultimoDiaActualizado = hoy;
+      })
+      .finally(() => {
+        actualizacionEnCurso = null;
+      });
+  }
+
+  await actualizacionEnCurso;
+}
+
+// Middleware Express: nunca bloquea la petición si falla la actualización
+function estadosAlDiaMiddleware(req, res, next) {
+  asegurarEstadosAlDia()
+    .catch((e) =>
+      console.error("⚠️ No se pudo asegurar estados al día:", e.message)
+    )
+    .finally(() => next());
+}
+
+// ============================================
 // EJECUCIÓN MANUAL (útil para testing)
 // ============================================
 async function runNow() {
@@ -169,5 +225,7 @@ async function runNow() {
 module.exports = {
   startInscripcionesCron,
   actualizarEstadosInscripciones,
+  asegurarEstadosAlDia,
+  estadosAlDiaMiddleware,
   runNow,
 };

@@ -674,12 +674,23 @@ const updateInscriptionDates = async (
 
     const updateQuery = `
       UPDATE inscripciones
-      SET fecha_inicio = $1::date, fecha_vencimiento = $2::date
+      SET fecha_inicio = $1::date,
+          fecha_vencimiento = $2::date,
+          -- Recalcular estado con las nuevas fechas (ej. extensión por permiso):
+          -- activo solo si ya empezó, no ha vencido y le quedan ingresos
+          estado_inscripcion = CASE
+            WHEN $1::date <= TIMEZONE('America/La_Paz', NOW())::date
+             AND $2::date >= TIMEZONE('America/La_Paz', NOW())::date
+             AND (ingresos_disponibles IS NULL OR ingresos_disponibles > 0)
+              THEN 'activo'
+            ELSE 'inactivo'
+          END
       WHERE id = $3
-      RETURNING 
-        id, 
-        TO_CHAR(fecha_inicio, 'YYYY-MM-DD') AS fecha_inicio, 
-        TO_CHAR(fecha_vencimiento, 'YYYY-MM-DD') AS fecha_vencimiento
+      RETURNING
+        id,
+        TO_CHAR(fecha_inicio, 'YYYY-MM-DD') AS fecha_inicio,
+        TO_CHAR(fecha_vencimiento, 'YYYY-MM-DD') AS fecha_vencimiento,
+        estado_inscripcion
     `;
 
     const result = await query(updateQuery, [

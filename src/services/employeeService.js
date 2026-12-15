@@ -107,12 +107,42 @@ exports.createEmployee = async (employeeData) => {
   try {
     await client.query("BEGIN");
 
-    const personaResult = await client.query(
-      `INSERT INTO personas (nombres, apellidos, ci, telefono, estado) 
-       VALUES ($1, $2, $3, $4, 1) RETURNING id`,
-      [nombres, apellidos, ci, telefono]
+    // Si el CI ya existe (p. ej. un couch que también trabajará en recepción),
+    // se reutiliza esa persona en vez de duplicarla.
+    const ciLimpio = String(ci).trim();
+    const personaExistente = await client.query(
+      `SELECT id FROM personas WHERE ci = $1 LIMIT 1`,
+      [ciLimpio]
     );
-    const personaId = personaResult.rows[0].id;
+
+    let personaId;
+    if (personaExistente.rows.length > 0) {
+      personaId = personaExistente.rows[0].id;
+
+      const mismoRol = await client.query(
+        `SELECT id FROM empleados
+         WHERE persona_id = $1 AND rol = $2 AND estado IN (0, 1)
+         LIMIT 1`,
+        [personaId, cargo]
+      );
+      if (mismoRol.rows.length > 0) {
+        throw new Error(`Esta persona ya está registrada como ${cargo}`);
+      }
+
+      await client.query(
+        `UPDATE personas
+         SET telefono = COALESCE(NULLIF(telefono, ''), $1), estado = 1
+         WHERE id = $2`,
+        [telefono, personaId]
+      );
+    } else {
+      const personaResult = await client.query(
+        `INSERT INTO personas (nombres, apellidos, ci, telefono, estado)
+         VALUES ($1, $2, $3, $4, 1) RETURNING id`,
+        [nombres, apellidos, ciLimpio, telefono]
+      );
+      personaId = personaResult.rows[0].id;
+    }
 
     // ✅ CAMBIO: TODOS los roles guardan sucursal (incluido admin)
     const empleadoResult = await client.query(

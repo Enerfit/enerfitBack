@@ -166,27 +166,70 @@ exports.createCoach = async (data) => {
   try {
     await client.query("BEGIN");
 
-    // 1) Persona
-    const personaResult = await client.query(
-      `INSERT INTO personas (nombres, apellidos, ci, telefono, estado)
-       VALUES ($1, $2, $3, $4, 1) RETURNING id`,
-      [nombres, apellidos, ci, telefono]
+    // 1) Persona: si el CI ya existe (p. ej. un recepcionista o socio que
+    //    también será couch), se reutiliza esa persona en vez de duplicarla.
+    const ciLimpio = String(ci).trim();
+    const personaExistente = await client.query(
+      `SELECT id FROM personas WHERE ci = $1 LIMIT 1`,
+      [ciLimpio]
     );
-    const personaId = personaResult.rows[0].id;
 
-    // 2) Empleado con rol couch
-    const empleadoResult = await client.query(
-      `INSERT INTO empleados (persona_id, rol, sucursal_id, estado)
-       VALUES ($1, 'couch', $2, 1) RETURNING id`,
-      [personaId, sucursal_id]
+    let personaId;
+    if (personaExistente.rows.length > 0) {
+      personaId = personaExistente.rows[0].id;
+      // Solo completamos el teléfono si no tenía; no pisamos sus datos.
+      await client.query(
+        `UPDATE personas
+         SET telefono = COALESCE(NULLIF(telefono, ''), $1), estado = 1
+         WHERE id = $2`,
+        [telefono, personaId]
+      );
+    } else {
+      const personaResult = await client.query(
+        `INSERT INTO personas (nombres, apellidos, ci, telefono, estado)
+         VALUES ($1, $2, $3, $4, 1) RETURNING id`,
+        [nombres, apellidos, ciLimpio, telefono]
+      );
+      personaId = personaResult.rows[0].id;
+    }
+
+    // 2) Empleado con rol couch (una persona puede tener varios roles,
+    //    p. ej. recepcionista + couch, cada uno como fila en empleados)
+    const couchExistente = await client.query(
+      `SELECT id, estado FROM empleados
+       WHERE persona_id = $1 AND rol = 'couch'
+       ORDER BY id DESC LIMIT 1`,
+      [personaId]
     );
-    const empleadoId = empleadoResult.rows[0].id;
+
+    let empleadoId;
+    if (couchExistente.rows.length > 0) {
+      const { id: existenteId, estado } = couchExistente.rows[0];
+      if (estado !== 2) {
+        throw new Error("Esta persona ya está registrada como couch");
+      }
+      // Couch eliminado anteriormente: se reactiva
+      await client.query(
+        `UPDATE empleados SET estado = 1, sucursal_id = $1 WHERE id = $2`,
+        [sucursal_id, existenteId]
+      );
+      empleadoId = existenteId;
+    } else {
+      const empleadoResult = await client.query(
+        `INSERT INTO empleados (persona_id, rol, sucursal_id, estado)
+         VALUES ($1, 'couch', $2, 1) RETURNING id`,
+        [personaId, sucursal_id]
+      );
+      empleadoId = empleadoResult.rows[0].id;
+    }
 
     // 3) Meta del mes actual
     const mesActual = new Date().toISOString().slice(0, 7);
     await client.query(
       `INSERT INTO coach_meta_mes (coach_id, mes, meta_inscritos, adelanto_monto)
-       VALUES ($1, $2, $3, 0)`,
+       VALUES ($1, $2, $3, 0)
+       ON CONFLICT (coach_id, mes)
+       DO UPDATE SET meta_inscritos = EXCLUDED.meta_inscritos`,
       [empleadoId, mesActual, metaInscritos]
     );
 

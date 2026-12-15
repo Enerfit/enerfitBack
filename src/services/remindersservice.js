@@ -4,9 +4,10 @@ const getNewMembers = async (sucursalId) => {
   try {
     // Obtener miembros que se registraron hoy en la sucursal específica
     // Usando la zona horaria de Bolivia (America/La_Paz)
-    console.log("Buscando nuevos miembros para hoy en sucursal:", sucursalId);
+    console.log("Buscando nuevos miembros (últimos 3 días) en sucursal:", sucursalId);
     
     const result = await query(`
+      SELECT * FROM (
       SELECT DISTINCT ON (p.id, s.id)
         p.id,
         CONCAT(p.nombres, ' ', p.apellidos) as nombre,
@@ -21,12 +22,16 @@ const getNewMembers = async (sucursalId) => {
       FROM personas p
       INNER JOIN inscripciones i ON p.id = i.persona_id
       INNER JOIN servicios s ON i.servicio_id = s.id
-      WHERE i.fecha_inicio::date = (NOW() AT TIME ZONE 'America/La_Paz')::date
+      -- Últimos 3 días (hoy, ayer y anteayer) para no perder bienvenidas pendientes
+      WHERE i.fecha_inicio::date BETWEEN ((NOW() AT TIME ZONE 'America/La_Paz')::date - 2)
+        AND (NOW() AT TIME ZONE 'America/La_Paz')::date
       AND i.estado = 1
       AND i.sucursal_id = $1
       AND p.telefono IS NOT NULL 
       AND p.telefono != ''
       ORDER BY p.id, s.id, i.fecha_inicio DESC
+      ) t
+      ORDER BY t."fechaRegistro" DESC, t.nombre
     `, [sucursalId]);
 
     console.log("Nuevos miembros encontrados:", result.rows.length);

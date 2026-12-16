@@ -5,28 +5,32 @@ const { query, pool } = require("../../db");
 // HELPERS SQL
 // ============================================
 
-// Subquery reutilizable: posición de la inscripción "dvs" dentro del historial
-// de la misma persona con el mismo coach. Solo cuenta las inscripciones
-// ANTERIORES o IGUAL a la actual (por fecha de venta y luego id), así la
-// primera vez que la persona entra con ese coach es 1 (nueva) y las
-// siguientes son ≥2 (reinscripción).
+// Subquery reutilizable: número de inscripción de la PERSONA (no del coach).
+// Vale 1 si es la primera vez que la persona se inscribe en el gimnasio
+// (inscripción nueva) y ≥2 si ya tenía alguna inscripción antes
+// (reinscripción), sin importar con qué coach estuvo ni si tuvo coach.
+//   - Cuenta las inscripciones anteriores de la persona (id menor), incluidas
+//     las que no tienen venta asociada (datos antiguos/migrados).
+//   - Ignora las inscripciones eliminadas (estado = 2).
+//   - Ignora las de la misma venta: si alguien nuevo compra dos servicios a
+//     la vez, ambos cuentan como nueva.
 const SQL_NUMERO_INSCRIPCION_COACH = `
   (
-    SELECT COUNT(*)
-    FROM detalle_venta_servicios dvs2
-    INNER JOIN inscripciones i2 ON i2.id = dvs2.inscripcion_id
-    INNER JOIN ventas_servicios vs2 ON vs2.id = dvs2.venta_servicio_id
-    WHERE dvs2.coach_id = dvs.coach_id
-      AND dvs2.coach_id IS NOT NULL
-      AND i2.persona_id = (
-        SELECT i_act.persona_id FROM inscripciones i_act
-        WHERE i_act.id = dvs.inscripcion_id
-      )
-      AND (vs2.fecha, dvs2.id) <= (
-        (SELECT vs_act.fecha FROM ventas_servicios vs_act
-         WHERE vs_act.id = dvs.venta_servicio_id),
-        dvs.id
-      )
+    1 + (
+      SELECT COUNT(*)
+      FROM inscripciones i2
+      WHERE i2.persona_id = (
+          SELECT i_act.persona_id FROM inscripciones i_act
+          WHERE i_act.id = dvs.inscripcion_id
+        )
+        AND i2.id < dvs.inscripcion_id
+        AND i2.estado <> 2
+        AND NOT EXISTS (
+          SELECT 1 FROM detalle_venta_servicios dvs_misma
+          WHERE dvs_misma.inscripcion_id = i2.id
+            AND dvs_misma.venta_servicio_id = dvs.venta_servicio_id
+        )
+    )
   )
 `;
 

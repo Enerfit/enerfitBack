@@ -38,6 +38,85 @@ const normalizeRequiredPeople = (requiredPeopleEnabled, requiredPeople) => {
 };
 
 // ============================================
+// HELPERS: RANGOS DE HORARIO (varios turnos por servicio)
+// ============================================
+const toMinutes = (t) => {
+  const [h, m] = String(t).split(":").map(Number);
+  return h * 60 + m;
+};
+
+// Normaliza los rangos recibidos. Acepta el formato nuevo (timeRanges: [{startTime, endTime}])
+// y el antiguo (startTime / endTime sueltos) por compatibilidad.
+const normalizeTimeRanges = ({ timeRanges, startTime, endTime }) => {
+  let ranges = Array.isArray(timeRanges) ? timeRanges : [];
+  if (ranges.length === 0 && startTime && endTime) {
+    ranges = [{ startTime, endTime }];
+  }
+  return ranges
+    .filter((r) => r && r.startTime && r.endTime)
+    .map((r) => ({
+      startTime: String(r.startTime).slice(0, 5),
+      endTime: String(r.endTime).slice(0, 5),
+    }))
+    .sort((a, b) => toMinutes(a.startTime) - toMinutes(b.startTime));
+};
+
+// Devuelve un mensaje de error o null si los rangos son válidos
+const validateTimeRanges = (ranges) => {
+  if (!ranges || ranges.length === 0) {
+    return "Agregue al menos un rango de horario";
+  }
+  for (const r of ranges) {
+    if (!/^\d{2}:\d{2}$/.test(r.startTime) || !/^\d{2}:\d{2}$/.test(r.endTime)) {
+      return "Formato de hora inválido";
+    }
+    if (toMinutes(r.startTime) >= toMinutes(r.endTime)) {
+      return `En el rango ${r.startTime} - ${r.endTime} la hora de inicio debe ser menor a la hora de fin`;
+    }
+  }
+  const sorted = [...ranges].sort((a, b) => toMinutes(a.startTime) - toMinutes(b.startTime));
+  for (let i = 1; i < sorted.length; i++) {
+    if (toMinutes(sorted[i].startTime) < toMinutes(sorted[i - 1].endTime)) {
+      return `Los rangos ${sorted[i - 1].startTime} - ${sorted[i - 1].endTime} y ${sorted[i].startTime} - ${sorted[i].endTime} se superponen`;
+    }
+  }
+  return null;
+};
+
+// Inserta en horarios_servicio una fila por cada día × cada rango
+const insertHorarios = async (client, serviceId, ranges, hasSpecificDays, specificDays) => {
+  if (!ranges || ranges.length === 0) return;
+  const dias =
+    hasSpecificDays && specificDays && specificDays.length > 0
+      ? specificDays.map((d) => DAY_MAP[d]).filter(Boolean)
+      : [1, 2, 3, 4, 5, 6, 7];
+  for (const dia of dias) {
+    for (const r of ranges) {
+      await client.query(
+        `INSERT INTO horarios_servicio (servicio_id, dia_semana, hora_inicio, hora_fin)
+         VALUES ($1, $2, $3, $4)`,
+        [serviceId, dia, r.startTime, r.endTime]
+      );
+    }
+  }
+};
+
+// SQL reutilizable: lista de rangos distintos de un servicio
+const TIME_RANGES_SQL = `
+      COALESCE(
+        (
+          SELECT json_agg(json_build_object('startTime', t.hi, 'endTime', t.hf) ORDER BY t.hi)
+          FROM (
+            SELECT DISTINCT TO_CHAR(h.hora_inicio, 'HH24:MI') AS hi,
+                            TO_CHAR(h.hora_fin, 'HH24:MI') AS hf
+            FROM horarios_servicio h
+            WHERE h.servicio_id = s.id
+          ) t
+        ),
+        '[]'::json
+      ) AS "timeRanges"`;
+
+// ============================================
 // GET ALL SERVICES
 // ============================================
 const getAllServices = async () => {
@@ -75,7 +154,8 @@ const getAllServices = async () => {
       -- ✅ CAMBIO: requiredPeopleEnabled = true siempre que el servicio tenga
       -- requerido personas explícitamente (incluye 0). Si quieres que 0 se vea
       -- como "switch encendido con valor 0", esta es la condición correcta.
-      (s.cantidad_personas IS NOT NULL) AS "requiredPeopleEnabled"
+      (s.cantidad_personas IS NOT NULL) AS "requiredPeopleEnabled",
+      ${TIME_RANGES_SQL}
     FROM servicios s
     LEFT JOIN servicio_sucursal ss ON s.id = ss.servicio_id
     LEFT JOIN horarios_servicio hs ON s.id = hs.servicio_id
@@ -150,11 +230,16 @@ const createService = async (serviceData) => {
     hasTimeRange,
     startTime,
     endTime,
+    timeRanges,
     hasSpecificDays,
     specificDays,
     requiredPeopleEnabled,
     requiredPeople,
   } = serviceData;
+
+  const ranges = hasTimeRange
+    ? normalizeTimeRanges({ timeRanges, startTime, endTime })
+    : [];
 
   const client = await pool.connect();
 
@@ -205,31 +290,8 @@ const createService = async (serviceData) => {
       );
     }
 
-    // Insertar horarios si aplica
-    if (hasTimeRange && startTime && endTime) {
-      // Si tiene días específicos, crear un horario por cada día
-      if (hasSpecificDays && specificDays && specificDays.length > 0) {
-        for (const dayId of specificDays) {
-          const diaNum = DAY_MAP[dayId];
-          if (diaNum) {
-            await client.query(
-              `INSERT INTO horarios_servicio (servicio_id, dia_semana, hora_inicio, hora_fin)
-               VALUES ($1, $2, $3, $4)`,
-              [serviceId, diaNum, startTime, endTime]
-            );
-          }
-        }
-      } else {
-        // Sin días específicos: crear para los 7 días
-        for (let dia = 1; dia <= 7; dia++) {
-          await client.query(
-            `INSERT INTO horarios_servicio (servicio_id, dia_semana, hora_inicio, hora_fin)
-             VALUES ($1, $2, $3, $4)`,
-            [serviceId, dia, startTime, endTime]
-          );
-        }
-      }
-    }
+    // Insertar horarios (uno por día × rango)
+    await insertHorarios(client, serviceId, ranges, hasSpecificDays, specificDays);
 
     await client.query("COMMIT");
 
@@ -238,9 +300,10 @@ const createService = async (serviceData) => {
     newService.sucursalesMultisucursal = multisucursal
       ? sucursalesMultisucursal
       : [];
-    newService.hasTimeRange = hasTimeRange || false;
-    newService.startTime = hasTimeRange ? startTime : undefined;
-    newService.endTime = hasTimeRange ? endTime : undefined;
+    newService.hasTimeRange = ranges.length > 0;
+    newService.timeRanges = ranges;
+    newService.startTime = ranges.length > 0 ? ranges[0].startTime : undefined;
+    newService.endTime = ranges.length > 0 ? ranges[ranges.length - 1].endTime : undefined;
     newService.hasSpecificDays = hasSpecificDays || false;
     newService.specificDays = hasSpecificDays ? specificDays : [];
     newService.requiredPeopleEnabled = requiredPeopleEnabled || false;
@@ -272,11 +335,16 @@ const updateService = async (id, serviceData) => {
     hasTimeRange,
     startTime,
     endTime,
+    timeRanges,
     hasSpecificDays,
     specificDays,
     requiredPeopleEnabled,
     requiredPeople,
   } = serviceData;
+
+  const ranges = hasTimeRange
+    ? normalizeTimeRanges({ timeRanges, startTime, endTime })
+    : [];
 
   const client = await pool.connect();
 
@@ -361,29 +429,8 @@ const updateService = async (id, serviceData) => {
       [id]
     );
 
-    // Insertar nuevos horarios si aplica
-    if (hasTimeRange && startTime && endTime) {
-      if (hasSpecificDays && specificDays && specificDays.length > 0) {
-        for (const dayId of specificDays) {
-          const diaNum = DAY_MAP[dayId];
-          if (diaNum) {
-            await client.query(
-              `INSERT INTO horarios_servicio (servicio_id, dia_semana, hora_inicio, hora_fin)
-               VALUES ($1, $2, $3, $4)`,
-              [id, diaNum, startTime, endTime]
-            );
-          }
-        }
-      } else {
-        for (let dia = 1; dia <= 7; dia++) {
-          await client.query(
-            `INSERT INTO horarios_servicio (servicio_id, dia_semana, hora_inicio, hora_fin)
-             VALUES ($1, $2, $3, $4)`,
-            [id, dia, startTime, endTime]
-          );
-        }
-      }
-    }
+    // Insertar nuevos horarios (uno por día × rango)
+    await insertHorarios(client, id, ranges, hasSpecificDays, specificDays);
 
     await client.query("COMMIT");
 
@@ -392,9 +439,10 @@ const updateService = async (id, serviceData) => {
     updatedService.sucursalesMultisucursal = multisucursal
       ? sucursalesMultisucursal
       : [];
-    updatedService.hasTimeRange = hasTimeRange || false;
-    updatedService.startTime = hasTimeRange ? startTime : undefined;
-    updatedService.endTime = hasTimeRange ? endTime : undefined;
+    updatedService.hasTimeRange = ranges.length > 0;
+    updatedService.timeRanges = ranges;
+    updatedService.startTime = ranges.length > 0 ? ranges[0].startTime : undefined;
+    updatedService.endTime = ranges.length > 0 ? ranges[ranges.length - 1].endTime : undefined;
     updatedService.hasSpecificDays = hasSpecificDays || false;
     updatedService.specificDays = hasSpecificDays ? specificDays : [];
     updatedService.requiredPeopleEnabled = requiredPeopleEnabled || false;
@@ -463,15 +511,30 @@ const toggleServiceStatus = async (id) => {
   );
 
   if (horariosResult.rows.length > 0) {
+    const rangeMap = new Map();
+    for (const row of horariosResult.rows) {
+      const startT = row.hora_inicio.slice(0, 5);
+      const endT = row.hora_fin.slice(0, 5);
+      rangeMap.set(`${startT}-${endT}`, { startTime: startT, endTime: endT });
+    }
+    const ranges = [...rangeMap.values()].sort(
+      (a, b) => toMinutes(a.startTime) - toMinutes(b.startTime)
+    );
     service.hasTimeRange = true;
-    service.startTime = horariosResult.rows[0].hora_inicio;
-    service.endTime = horariosResult.rows[0].hora_fin;
+    service.timeRanges = ranges;
+    service.startTime = ranges[0].startTime;
+    service.endTime = ranges[ranges.length - 1].endTime;
     service.hasSpecificDays = true;
-    service.specificDays = horariosResult.rows
-      .map((row) => DAY_MAP_REVERSE[row.dia_semana])
-      .filter(Boolean);
+    service.specificDays = [
+      ...new Set(
+        horariosResult.rows
+          .map((row) => DAY_MAP_REVERSE[row.dia_semana])
+          .filter(Boolean)
+      ),
+    ];
   } else {
     service.hasTimeRange = false;
+    service.timeRanges = [];
     service.hasSpecificDays = false;
     service.specificDays = [];
   }
@@ -492,4 +555,7 @@ module.exports = {
   updateService,
   deleteService,
   toggleServiceStatus,
+  normalizeTimeRanges,
+  validateTimeRanges,
+  TIME_RANGES_SQL,
 };

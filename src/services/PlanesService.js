@@ -64,7 +64,19 @@ class PlanesService {
           COALESCE(
             ARRAY_AGG(DISTINCT hs.dia_semana) FILTER (WHERE hs.dia_semana IS NOT NULL),
             ARRAY[]::int[]
-          ) AS "specificDaysRaw"
+          ) AS "specificDaysRaw",
+          COALESCE(
+            (
+              SELECT json_agg(json_build_object('startTime', t.hi, 'endTime', t.hf) ORDER BY t.hi)
+              FROM (
+                SELECT DISTINCT TO_CHAR(h.hora_inicio, 'HH24:MI') AS hi,
+                                TO_CHAR(h.hora_fin, 'HH24:MI') AS hf
+                FROM horarios_servicio h
+                WHERE h.servicio_id = s.id
+              ) t
+            ),
+            '[]'::json
+          ) AS "timeRanges"
         FROM servicios s
         LEFT JOIN horarios_servicio hs ON s.id = hs.servicio_id
         WHERE s.estado IN (0, 1, 2)
@@ -128,7 +140,19 @@ class PlanesService {
           COALESCE(
             ARRAY_AGG(DISTINCT hs.dia_semana) FILTER (WHERE hs.dia_semana IS NOT NULL),
             ARRAY[]::int[]
-          ) AS "specificDaysRaw"
+          ) AS "specificDaysRaw",
+          COALESCE(
+            (
+              SELECT json_agg(json_build_object('startTime', t.hi, 'endTime', t.hf) ORDER BY t.hi)
+              FROM (
+                SELECT DISTINCT TO_CHAR(h.hora_inicio, 'HH24:MI') AS hi,
+                                TO_CHAR(h.hora_fin, 'HH24:MI') AS hf
+                FROM horarios_servicio h
+                WHERE h.servicio_id = s.id
+              ) t
+            ),
+            '[]'::json
+          ) AS "timeRanges"
         FROM servicios s
         LEFT JOIN horarios_servicio hs ON s.id = hs.servicio_id
         WHERE s.estado = 1

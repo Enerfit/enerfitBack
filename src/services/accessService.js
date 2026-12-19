@@ -72,17 +72,20 @@ const validarHorarioServicio = async (servicioId, fechaActual) => {
       };
     }
 
+    // Un servicio puede tener varios turnos en el mismo día (ej. 08:00-09:00 y 19:00-20:00).
+    // El ingreso es válido si la hora actual cae dentro de CUALQUIERA de ellos.
     const horaDentroRango = horariosDelDia.some((h) => {
       return horaActual >= h.hora_inicio && horaActual <= h.hora_fin;
     });
 
     if (!horaDentroRango) {
-      const rangos = horariosDelDia
+      const rangos = [...horariosDelDia]
+        .sort((a, b) => a.hora_inicio.localeCompare(b.hora_inicio))
         .map((h) => `${h.hora_inicio.slice(0, 5)} - ${h.hora_fin.slice(0, 5)}`)
         .join(", ");
       return {
         valid: false,
-        reason: `El servicio no está disponible a esta hora. Horarios: ${rangos}`,
+        reason: `El servicio no está disponible a esta hora. Horarios de hoy: ${rangos}`,
       };
     }
 

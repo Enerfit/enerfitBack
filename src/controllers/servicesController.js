@@ -77,6 +77,7 @@ const createService = async (req, res) => {
       hasTimeRange,
       startTime,
       endTime,
+      timeRanges,
       hasSpecificDays,
       specificDays,
       requiredPeopleEnabled,
@@ -143,6 +144,15 @@ const createService = async (req, res) => {
       }
     }
 
+    // Validar rangos de horario (varios turnos permitidos, sin superponerse)
+    if (hasTimeRange) {
+      const ranges = servicesService.normalizeTimeRanges({ timeRanges, startTime, endTime });
+      const rangeError = servicesService.validateTimeRanges(ranges);
+      if (rangeError) {
+        return res.status(400).json({ success: false, message: rangeError });
+      }
+    }
+
     // ✅ CAMBIO: validar requiredPeople >= 0 (0 es válido)
     if (requiredPeopleEnabled) {
       const rp = Number(requiredPeople);
@@ -168,6 +178,7 @@ const createService = async (req, res) => {
       hasTimeRange,
       startTime,
       endTime,
+      timeRanges,
       hasSpecificDays,
       specificDays,
       requiredPeopleEnabled,
@@ -201,6 +212,7 @@ const updateService = async (req, res) => {
       hasTimeRange,
       startTime,
       endTime,
+      timeRanges,
       hasSpecificDays,
       specificDays,
       requiredPeopleEnabled,
@@ -267,6 +279,15 @@ const updateService = async (req, res) => {
       }
     }
 
+    // Validar rangos de horario (varios turnos permitidos, sin superponerse)
+    if (hasTimeRange) {
+      const ranges = servicesService.normalizeTimeRanges({ timeRanges, startTime, endTime });
+      const rangeError = servicesService.validateTimeRanges(ranges);
+      if (rangeError) {
+        return res.status(400).json({ success: false, message: rangeError });
+      }
+    }
+
     // ✅ CAMBIO: validar requiredPeople >= 0 (0 es válido)
     if (requiredPeopleEnabled) {
       const rp = Number(requiredPeople);
@@ -292,6 +313,7 @@ const updateService = async (req, res) => {
       hasTimeRange,
       startTime,
       endTime,
+      timeRanges,
       hasSpecificDays,
       specificDays,
       requiredPeopleEnabled,
